@@ -188,8 +188,18 @@ add_action(
 		tal_render_page();
 		$page = ob_get_clean();
 		tal_test_check( 'admin_page_renders', true, false !== strpos( $page, 'Template Audit Log' ) && false !== strpos( $page, 'widefat striped' ) );
-		// The page lists the newest 50 rows, so that is what a page with more rows shows.
-		tal_test_check( 'admin_page_lists_the_newest_rows', min( 50, count( $logged ) ), substr_count( $page, '<code>' ) );
+		// The page lists the newest 50 rows, in order, with the slug of each one.
+		$listed = array();
+		if ( preg_match_all( '#<code>([^<]+)</code>#', $page, $matches ) ) {
+			$listed = $matches[1];
+		}
+		$newest_first = array_map(
+			function ( $row ) {
+				return $row['slug'];
+			},
+			array_slice( array_reverse( $logged ), 0, 50 )
+		);
+		tal_test_check( 'admin_page_lists_the_newest_rows', $newest_first, $listed );
 
 		echo wp_json_encode(
 			array(
