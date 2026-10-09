@@ -1,6 +1,6 @@
 # Template Audit Log
 
-A must-use plugin for block themes. It logs when templates and template parts are customized in the Site Editor (moved from theme files to the database), when they are reverted, and when a database-only template is deleted, and shows the log under Tools → Template Audit Log.
+A must-use plugin for block themes. It logs when templates and template parts are customized in the Site Editor (moved from theme files to the database), when they are reverted, and when a database-only template is deleted, and shows the log under Tools → Template Audit Log. Each row records what changed, which theme and slug, and which user made the change (login as well as ID, so the record survives the user being deleted).
 
 ## Install
 
