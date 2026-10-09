@@ -360,7 +360,13 @@ add_action(
 		tal_test_check( 'row_without_login_shows_the_user', 1, substr_count( $page, 'editor-probe' ) );
 		tal_test_check( 'row_for_a_deleted_user_shows_the_id', 1, substr_count( $page, 'user #424242' ) );
 		tal_test_check( 'row_with_a_stored_login_keeps_it', 1, substr_count( $page, 'ghost-user' ) );
-		tal_test_check( 'row_with_no_user_shows_system', 1, substr_count( $page, 'system (no user)' ) );
+		$no_user_rows = 0;
+		foreach ( $logged as $row ) {
+			if ( 0 === (int) $row['user_id'] ) {
+				$no_user_rows++;
+			}
+		}
+		tal_test_check( 'row_with_no_user_shows_system', $no_user_rows, substr_count( $page, 'system (no user)' ) );
 
 		echo wp_json_encode(
 			array(
