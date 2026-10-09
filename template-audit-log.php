@@ -25,17 +25,38 @@ function tal_table() {
 }
 
 /**
+ * Whether the log table exists.
+ *
+ * @return bool
+ */
+function tal_table_exists() {
+	global $wpdb;
+	$table = tal_table();
+	return $wpdb->get_var( $wpdb->prepare( 'SHOW TABLES LIKE %s', $wpdb->esc_like( $table ) ) ) === $table;
+}
+
+/**
  * Create or upgrade the log table.
  */
 function tal_maybe_install() {
-	if ( get_option( 'tal_db_version' ) === TAL_DB_VERSION ) {
+	global $wpdb;
+	static $installed = [];
+
+	// Keyed by table: one request can touch more than one site on a network.
+	$table = tal_table();
+
+	if ( ! empty( $installed[ $table ] ) ) {
 		return;
 	}
-	global $wpdb;
-	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 
-	$table   = tal_table();
+	// The option alone is not proof: the table can be dropped, or restored without it.
+	if ( get_option( 'tal_db_version' ) === TAL_DB_VERSION && tal_table_exists() ) {
+		$installed[ $table ] = true;
+		return;
+	}
+
 	$charset = $wpdb->get_charset_collate();
+	require_once ABSPATH . 'wp-admin/includes/upgrade.php';
 	dbDelta(
 		"CREATE TABLE {$table} (
 			id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
@@ -53,7 +74,12 @@ function tal_maybe_install() {
 			KEY logged_at (logged_at)
 		) {$charset};"
 	);
-	update_option( 'tal_db_version', TAL_DB_VERSION, false );
+
+	// Record the version only if the table is really there; a failure is retried on the next call.
+	if ( tal_table_exists() ) {
+		$installed[ $table ] = true;
+		update_option( 'tal_db_version', TAL_DB_VERSION, false );
+	}
 }
 add_action( 'admin_init', 'tal_maybe_install' );
 
@@ -76,19 +102,32 @@ function tal_get_theme( $post_id ) {
  */
 function tal_log( $event, $post ) {
 	global $wpdb;
+
+	// The REST templates controller calls wp_after_insert_post() itself straight after the call
+	// from wp_insert_post()/wp_update_post(), so the same change arrives twice in a row. Remember
+	// only that last signature: a real save that repeats an earlier one is still an event.
+	static $last = '';
+
+	$content_hash = md5( $post->post_content );
+	$signature    = tal_table() . '|' . $post->ID . '|' . $event . '|' . $content_hash . '|' . md5( $post->post_title );
+
+	if ( $last === $signature ) {
+		return;
+	}
+
 	tal_maybe_install();
 
-	$theme = tal_get_theme( $post->ID );
+	$theme   = tal_get_theme( $post->ID );
 	$differs = null;
 
 	if ( 'reverted' !== $event && $theme ) {
 		$file = get_block_file_template( $theme . '//' . $post->post_name, $post->post_type );
 		if ( $file ) {
-			$differs = md5( $file->content ) !== md5( $post->post_content ) ? 1 : 0;
+			$differs = md5( $file->content ) !== $content_hash ? 1 : 0;
 		}
 	}
 
-	$wpdb->insert(
+	$inserted = $wpdb->insert(
 		tal_table(),
 		[
 			'logged_at'         => current_time( 'mysql', true ),
@@ -98,29 +137,47 @@ function tal_log( $event, $post ) {
 			'slug'              => $post->post_name,
 			'theme'             => $theme,
 			'user_id'           => get_current_user_id(),
-			'content_hash'      => md5( $post->post_content ),
+			'content_hash'      => $content_hash,
 			'differs_from_file' => $differs,
 		]
 	);
+
+	// A lost audit row should leave a trace rather than fail the save it was recording.
+	if ( false === $inserted ) {
+		error_log( 'Template Audit Log: could not write a row for post ' . $post->ID . ': ' . $wpdb->last_error ); // phpcs:ignore WordPress.PHP.DevelopmentFunctions.error_log_error_log
+		return;
+	}
+
+	// Only a row that was written suppresses the duplicate call from the controller.
+	$last = $signature;
 }
 
 /**
  * Log creates and updates. A first save means the template moved to the database.
  *
- * @param int     $post_id Post ID.
- * @param WP_Post $post    Post.
- * @param bool    $update  Whether this is an update.
+ * @param int          $post_id     Post ID.
+ * @param WP_Post      $post        Post.
+ * @param bool         $update      Whether this is an update.
+ * @param WP_Post|null $post_before The post as it was before the save.
  */
-function tal_on_save( $post_id, $post, $update ) {
+function tal_on_save( $post_id, $post, $update, $post_before = null ) {
 	if ( ! in_array( $post->post_type, TAL_POST_TYPES, true ) || wp_is_post_revision( $post_id ) ) {
 		return;
 	}
 	if ( in_array( $post->post_status, [ 'auto-draft', 'trash' ], true ) ) {
 		return;
 	}
+	// A save that changed nothing is not an event.
+	if ( $post_before instanceof WP_Post
+		&& $post_before->post_content === $post->post_content
+		&& $post_before->post_title === $post->post_title
+		&& $post_before->post_status === $post->post_status
+	) {
+		return;
+	}
 	tal_log( $update ? 'updated' : 'created', $post );
 }
-add_action( 'wp_after_insert_post', 'tal_on_save', 10, 3 );
+add_action( 'wp_after_insert_post', 'tal_on_save', 10, 4 );
 
 /**
  * Log reverts. "Clear customizations" force-deletes the post, so the file version is used again.
@@ -157,8 +214,8 @@ function tal_render_page() {
 	$per_page = 50;
 	$paged    = max( 1, absint( $_GET['paged'] ?? 1 ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended
 	$total    = (int) $wpdb->get_var( "SELECT COUNT(*) FROM {$table}" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-	$rows     = $wpdb->get_results( // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
-		$wpdb->prepare( "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d OFFSET %d", $per_page, ( $paged - 1 ) * $per_page )
+	$rows     = $wpdb->get_results(
+		$wpdb->prepare( "SELECT * FROM {$table} ORDER BY id DESC LIMIT %d OFFSET %d", $per_page, ( $paged - 1 ) * $per_page ) // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared
 	);
 	?>
 	<div class="wrap">
