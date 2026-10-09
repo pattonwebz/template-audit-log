@@ -14,13 +14,11 @@ import sys
 # Checks that describe a defect this harness cannot assert yet. Each entry names the branch that
 # removes it; the PR that fixes the defect deletes the entry here in the same commit.
 KNOWN_DEFECTS = {
-    "auto_draft_not_logged": "deletes are logged as reverts (fix/revert-vs-delete-events)",
-    "delete_of_database_template_is_not_a_revert": "deletes are logged as reverts (fix/revert-vs-delete-events)",
     "acting_user_recorded": "the acting login is not stored (feat/record-acting-user)",
     "no_user_has_empty_login": "the acting login is not stored (feat/record-acting-user)",
 }
 
-MINIMUM_CHECKS = 28
+MINIMUM_CHECKS = 30
 
 
 def main(path):

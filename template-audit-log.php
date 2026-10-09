@@ -1,7 +1,7 @@
 <?php
 /**
  * Plugin Name: Template Audit Log
- * Description: Records when block theme templates and template parts are customized (saved to the database) or reverted to the theme file, and shows the log under Tools.
+ * Description: Records when block theme templates and template parts are customized (saved to the database), reverted to the theme file or deleted, and shows the log under Tools.
  * Version: 1.0.0
  *
  * @package template-audit-log
@@ -97,7 +97,7 @@ function tal_get_theme( $post_id ) {
 /**
  * Insert a log row.
  *
- * @param string  $event Event name: created, updated or reverted.
+ * @param string  $event Event name: created, updated, reverted or deleted.
  * @param WP_Post $post  The template post.
  */
 function tal_log( $event, $post ) {
@@ -120,7 +120,7 @@ function tal_log( $event, $post ) {
 	$theme   = tal_get_theme( $post->ID );
 	$differs = null;
 
-	if ( 'reverted' !== $event && $theme ) {
+	if ( 'reverted' !== $event && $theme && function_exists( 'get_block_file_template' ) ) {
 		$file = get_block_file_template( $theme . '//' . $post->post_name, $post->post_type );
 		if ( $file ) {
 			$differs = md5( $file->content ) !== $content_hash ? 1 : 0;
@@ -180,15 +180,30 @@ function tal_on_save( $post_id, $post, $update, $post_before = null ) {
 add_action( 'wp_after_insert_post', 'tal_on_save', 10, 4 );
 
 /**
- * Log reverts. "Clear customizations" force-deletes the post, so the file version is used again.
+ * Log reverts and deletes.
+ *
+ * "Clear customizations" force-deletes the post, which puts the theme file back in use. A delete of
+ * a template that only ever existed in the database (no theme file to fall back to) is a plain
+ * delete, and so is anything else that removes one of these posts.
  *
  * @param int $post_id Post ID.
  */
 function tal_on_delete( $post_id ) {
 	$post = get_post( $post_id );
-	if ( $post && in_array( $post->post_type, TAL_POST_TYPES, true ) ) {
-		tal_log( 'reverted', $post );
+	if ( ! $post || ! in_array( $post->post_type, TAL_POST_TYPES, true ) ) {
+		return;
 	}
+	// An auto-draft placeholder was never a customization, but a trashed one still is, so a purge
+	// of it is worth recording.
+	if ( 'auto-draft' === $post->post_status ) {
+		return;
+	}
+	$theme = tal_get_theme( $post_id );
+	$file  = ( $theme && function_exists( 'get_block_file_template' ) )
+		? get_block_file_template( $theme . '//' . $post->post_name, $post->post_type )
+		: null;
+
+	tal_log( $file ? 'reverted' : 'deleted', $post );
 }
 add_action( 'before_delete_post', 'tal_on_delete' );
 
