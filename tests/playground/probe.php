@@ -1,0 +1,214 @@
+<?php
+/**
+ * Test probe for Template Audit Log. NOT part of the plugin.
+ *
+ * Installed alongside the plugin as a second mu-plugin by tests/run-tests.sh. Drives the same
+ * REST routes the Site Editor uses and reports what the audit log recorded, as JSON checks for
+ * tests/playground/assert.py. Request it with ?tal_probe=all.
+ *
+ * @package template-audit-log
+ */
+
+/**
+ * Record one expectation.
+ *
+ * @param string $name     Check name.
+ * @param mixed  $expected Expected value.
+ * @param mixed  $actual   Observed value.
+ */
+function tal_test_check( $name, $expected, $actual ) {
+	$GLOBALS['tal_test_checks'][] = array(
+		'name'     => $name,
+		'expected' => $expected,
+		'actual'   => $actual,
+		'pass'     => $expected === $actual,
+	);
+}
+
+/**
+ * Call a REST route as the given user and return the response status.
+ *
+ * @param string $method HTTP method.
+ * @param string $route  REST route.
+ * @param array  $params Request params.
+ * @param int    $user   User to act as.
+ * @return int|string
+ */
+function tal_test_request( $method, $route, $params, $user = 1 ) {
+	wp_set_current_user( $user );
+	$request = new WP_REST_Request( $method, $route );
+	foreach ( $params as $key => $value ) {
+		$request->set_param( $key, $value );
+	}
+	$response = rest_do_request( $request );
+	return $response->is_error() ? $response->as_error()->get_error_code() : $response->get_status();
+}
+
+add_action(
+	'init',
+	function () {
+		if ( empty( $_GET['tal_probe'] ) ) {
+			return;
+		}
+
+		header( 'Content-Type: application/json' );
+
+		if ( ! function_exists( 'tal_maybe_install' ) ) {
+			echo wp_json_encode( array( 'error' => 'plugin not loaded' ) );
+			exit;
+		}
+
+		global $wpdb;
+		$table = tal_table();
+
+		tal_maybe_install();
+		$wpdb->query( 'DELETE FROM ' . $table );
+
+		$rows = function () use ( $wpdb ) {
+			return $wpdb->get_results( 'SELECT * FROM ' . tal_table() . ' ORDER BY id ASC', ARRAY_A );
+		};
+		$count = function () use ( $wpdb ) {
+			return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . tal_table() );
+		};
+
+		$theme = get_stylesheet();
+
+		// A template that exists as a theme file, so "reverted" and "differs from file" apply.
+		$file_template = null;
+		foreach ( get_block_templates( array(), 'wp_template' ) as $candidate ) {
+			if ( 'theme' === $candidate->source ) {
+				$file_template = $candidate;
+				break;
+			}
+		}
+		$slug = $file_template->slug;
+		$file = get_block_file_template( $theme . '//' . $slug, 'wp_template' );
+
+		$file_route = '/wp/v2/templates/' . $theme . '//' . $slug;
+
+		// 1. First customization: the template moves from the file into the database.
+		$status  = tal_test_request( 'POST', '/wp/v2/templates', array( 'slug' => $slug, 'theme' => $theme, 'title' => 'Probe', 'content' => $file->content ) );
+		$created = $rows();
+		tal_test_check( 'create_status_is_201', 201, $status );
+		tal_test_check( 'create_writes_one_row', 1, count( $created ) );
+		tal_test_check( 'create_event_is_created', 'created', $created ? $created[0]['event'] : null );
+		tal_test_check( 'create_records_theme', $theme, $created ? $created[0]['theme'] : null );
+		tal_test_check( 'create_records_differs_from_file', '0', $created ? $created[0]['differs_from_file'] : null );
+		tal_test_check( 'create_records_user_id', '1', $created ? $created[0]['user_id'] : null );
+		tal_test_check( 'acting_user_recorded', 'admin', $created ? ( $created[0]['user_login'] ?? null ) : null );
+		$template_id = $created ? (int) $created[0]['post_id'] : 0;
+
+		// 2. A real edit.
+		$status     = tal_test_request( 'PUT', $file_route, array( 'content' => $file->content . '<!-- wp:paragraph --><p>probe</p><!-- /wp:paragraph -->' ) );
+		$after_edit = $rows();
+		$last_edit  = $after_edit[ count( $after_edit ) - 1 ];
+		tal_test_check( 'update_status_is_200', 200, $status );
+		tal_test_check( 'update_writes_one_row', 2, count( $after_edit ) );
+		tal_test_check( 'update_event_is_updated', 'updated', $last_edit['event'] );
+		tal_test_check( 'update_records_differs_from_file', '1', $last_edit['differs_from_file'] );
+
+		// 3. A save that changes nothing is not an audit event.
+		$saved = $wpdb->get_var( $wpdb->prepare( 'SELECT post_content FROM ' . $wpdb->posts . ' WHERE ID = %d', $template_id ) );
+		$status = tal_test_request( 'PUT', $file_route, array( 'content' => $saved ) );
+		tal_test_check( 'no_op_save_status_is_200', 200, $status );
+		tal_test_check( 'no_op_save_not_logged', 2, $count() );
+
+		// 4. Clear customizations: the file version comes back into use.
+		$status        = tal_test_request( 'PUT', $file_route, array( 'source' => 'theme' ) );
+		$after_revert  = $rows();
+		$last_reverted = $after_revert[ count( $after_revert ) - 1 ];
+		tal_test_check( 'revert_status_is_200', 200, $status );
+		tal_test_check( 'revert_writes_one_row', 3, count( $after_revert ) );
+		tal_test_check( 'revert_event_is_reverted', 'reverted', $last_reverted['event'] );
+
+		// 5. Deleting a template that only ever existed in the database reverts nothing.
+		wp_set_current_user( 1 );
+		$status    = tal_test_request( 'POST', '/wp/v2/templates', array( 'slug' => 'tal-probe-custom', 'theme' => $theme, 'title' => 'Probe custom', 'content' => '<!-- wp:paragraph --><p>custom</p><!-- /wp:paragraph -->' ) );
+		tal_test_check( 'custom_create_status_is_201', 201, $status );
+		$custom_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_type = 'wp_template'", 'tal-probe-custom' ) );
+		wp_delete_post( $custom_id, true );
+		$after_delete = $rows();
+		tal_test_check( 'delete_of_database_template_is_not_a_revert', 'deleted', $after_delete ? $after_delete[ count( $after_delete ) - 1 ]['event'] : null );
+
+		// 6. Auto-draft placeholders are not events, on save or on delete.
+		$before = $count();
+		$draft  = wp_insert_post(
+			array(
+				'post_type'    => 'wp_template',
+				'post_status'  => 'auto-draft',
+				'post_name'    => 'tal-probe-draft',
+				'post_title'   => 'Probe draft',
+				'post_content' => 'x',
+			)
+		);
+		// Guard the check itself: an insert that failed would leave the count unchanged too.
+		tal_test_check( 'auto_draft_probe_post_created', true, ! is_wp_error( $draft ) && (int) $draft > 0 );
+		wp_set_object_terms( (int) $draft, $theme, 'wp_theme' );
+		wp_delete_post( (int) $draft, true );
+		tal_test_check( 'auto_draft_not_logged', $before, $count() );
+
+		// 7. Changes made with nobody logged in record no user, not a wrong one.
+		wp_set_current_user( 0 );
+		$orphan = wp_insert_post(
+			array(
+				'post_type'    => 'wp_template',
+				'post_status'  => 'publish',
+				'post_name'    => 'tal-probe-nobody',
+				'post_title'   => 'Probe nobody',
+				'post_content' => 'y',
+			)
+		);
+		tal_test_check( 'no_user_probe_post_created', true, ! is_wp_error( $orphan ) && (int) $orphan > 0 );
+		$orphan_row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . $table . ' WHERE post_id = %d', (int) $orphan ), ARRAY_A );
+		tal_test_check( 'no_user_recorded_as_zero', '0', $orphan_row ? $orphan_row['user_id'] : null );
+		tal_test_check( 'no_user_has_empty_login', '', $orphan_row ? ( $orphan_row['user_login'] ?? null ) : null );
+
+		// 8. Every recorded change appears once.
+		$seen = array();
+		foreach ( $rows() as $row ) {
+			$key = $row['post_id'] . '|' . $row['event'] . '|' . $row['content_hash'];
+			if ( isset( $seen[ $key ] ) ) {
+				$seen[ $key ]++;
+			} else {
+				$seen[ $key ] = 1;
+			}
+		}
+		$duplicates = array();
+		foreach ( $seen as $key => $n ) {
+			if ( $n > 1 ) {
+				$duplicates[] = $key . ' x' . $n;
+			}
+		}
+		tal_test_check( 'no_duplicate_rows', array(), $duplicates );
+
+		// 9. The Tools page renders what was recorded, escaped.
+		wp_set_current_user( 1 );
+		$logged = $rows();
+		ob_start();
+		tal_render_page();
+		$page = ob_get_clean();
+		tal_test_check( 'admin_page_renders', true, false !== strpos( $page, 'Template Audit Log' ) && false !== strpos( $page, 'widefat striped' ) );
+		// The page lists the newest 50 rows, in order, with the slug of each one.
+		$listed = array();
+		if ( preg_match_all( '#<code>([^<]+)</code>#', $page, $matches ) ) {
+			$listed = $matches[1];
+		}
+		$newest_first = array_map(
+			function ( $row ) {
+				return $row['slug'];
+			},
+			array_slice( array_reverse( $logged ), 0, 50 )
+		);
+		tal_test_check( 'admin_page_lists_the_newest_rows', $newest_first, $listed );
+
+		echo wp_json_encode(
+			array(
+				'checks' => $GLOBALS['tal_test_checks'],
+				'rows'   => $rows(),
+			),
+			JSON_PRETTY_PRINT
+		);
+		exit;
+	},
+	99
+);
