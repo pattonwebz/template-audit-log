@@ -188,7 +188,8 @@ add_action(
 		tal_render_page();
 		$page = ob_get_clean();
 		tal_test_check( 'admin_page_renders', true, false !== strpos( $page, 'Template Audit Log' ) && false !== strpos( $page, 'widefat striped' ) );
-		tal_test_check( 'admin_page_lists_every_row', count( $logged ), substr_count( $page, '<code>' ) );
+		// The page lists the newest 50 rows, so that is what a page with more rows shows.
+		tal_test_check( 'admin_page_lists_the_newest_rows', min( 50, count( $logged ) ), substr_count( $page, '<code>' ) );
 
 		echo wp_json_encode(
 			array(

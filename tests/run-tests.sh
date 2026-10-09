@@ -33,17 +33,23 @@ cleanup() {
 }
 trap cleanup EXIT
 
+READY=0
 for _ in $(seq 1 60); do
 	if grep -q "Ready! WordPress is running" "$STAGE/server.log"; then
+		READY=1
 		break
 	fi
 	if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-		echo "Playground exited before it was ready:"
-		cat "$STAGE/server.log"
-		exit 1
+		break
 	fi
 	sleep 5
 done
+
+if [ "$READY" -ne 1 ]; then
+	echo "Playground was not ready after 5 minutes:"
+	cat "$STAGE/server.log"
+	exit 1
+fi
 
 curl -sL --max-time 180 "http://127.0.0.1:$PORT/?tal_probe=all" -o "$STAGE/result.json"
 python3 "$ROOT/tests/playground/assert.py" "$STAGE/result.json"
