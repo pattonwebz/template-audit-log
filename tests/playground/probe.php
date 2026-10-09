@@ -61,7 +61,31 @@ add_action(
 		global $wpdb;
 		$table = tal_table();
 
+		// 0. The upgrade path: a version 1 table gains the login column, and its rows survive.
+		$wpdb->query( 'DROP TABLE IF EXISTS ' . $table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+		$create_sql = 'CREATE TABLE ' . $table . " (
+				id bigint(20) unsigned NOT NULL AUTO_INCREMENT,
+				logged_at datetime NOT NULL,
+				event varchar(20) NOT NULL,
+				post_id bigint(20) unsigned NOT NULL,
+				post_type varchar(20) NOT NULL,
+				slug varchar(200) NOT NULL,
+				theme varchar(100) NOT NULL DEFAULT '',
+				user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+				content_hash char(32) NOT NULL DEFAULT '',
+				differs_from_file tinyint(1) DEFAULT NULL,
+				PRIMARY KEY  (id)
+			)";
+		$wpdb->query( $create_sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness, our own table.
+		$insert_sql = 'INSERT INTO ' . $table . " (logged_at, event, post_id, post_type, slug, user_id, content_hash) VALUES ('2026-01-01 00:00:00', 'created', 1, 'wp_template', 'v1-row', 1, 'abc')";
+		$wpdb->query( $insert_sql ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+		update_option( 'tal_db_version', '1', false );
 		tal_maybe_install();
+		$upgraded = $wpdb->get_row( 'SELECT * FROM ' . $table . ' LIMIT 1', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+		tal_test_check( 'upgrade_adds_the_login_column', true, is_array( $upgraded ) && array_key_exists( 'user_login', $upgraded ) );
+		tal_test_check( 'upgrade_keeps_existing_rows', 'v1-row', is_array( $upgraded ) ? $upgraded['slug'] : null );
+		tal_test_check( 'upgrade_records_the_new_version', TAL_DB_VERSION, get_option( 'tal_db_version' ) );
+
 		$wpdb->query( 'DELETE FROM ' . $table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness, table name is generated.
 
 		$rows  = function () use ( $wpdb ) {
@@ -251,7 +275,70 @@ add_action(
 		}
 		tal_test_check( 'no_duplicate_rows', array(), $duplicates );
 
-		// 9. The Tools page renders what was recorded, escaped.
+		// 9. Rows written before the login column existed, and rows whose user is gone, still say
+		// who acted as far as the site can tell.
+		$editor = wp_insert_user(
+			array(
+				'user_login' => 'editor-probe',
+				'user_pass'  => wp_generate_password(),
+				'role'       => 'editor',
+			)
+		);
+		$legacy = array(
+			'logged_at'         => gmdate( 'Y-m-d H:i:s' ),
+			'event'             => 'updated',
+			'post_type'         => 'wp_template',
+			'theme'             => $theme,
+			'content_hash'      => md5( 'legacy' ),
+			'differs_from_file' => null,
+		);
+		$wpdb->insert( // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+			$table,
+			array_merge(
+				$legacy,
+				array(
+					'post_id' => 900001,
+					'slug'    => 'legacy-row',
+					'user_id' => $editor,
+				)
+			)
+		);
+		$wpdb->insert( // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+			$table,
+			array_merge(
+				$legacy,
+				array(
+					'post_id' => 900002,
+					'slug'    => 'gone-row',
+					'user_id' => 424242,
+				)
+			)
+		);
+		$wpdb->insert( // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+			$table,
+			array_merge(
+				$legacy,
+				array(
+					'post_id'    => 900003,
+					'slug'       => 'renamed-row',
+					'user_id'    => 424243,
+					'user_login' => 'ghost-user',
+				)
+			)
+		);
+		$wpdb->insert( // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+			$table,
+			array_merge(
+				$legacy,
+				array(
+					'post_id' => 900004,
+					'slug'    => 'system-row',
+					'user_id' => 0,
+				)
+			)
+		);
+
+		// 10. The Tools page renders what was recorded, escaped.
 		wp_set_current_user( 1 );
 		$logged = $rows();
 		ob_start();
@@ -270,6 +357,16 @@ add_action(
 			array_slice( array_reverse( $logged ), 0, 50 )
 		);
 		tal_test_check( 'admin_page_lists_the_newest_rows', $newest_first, $listed );
+		tal_test_check( 'row_without_login_shows_the_user', 1, substr_count( $page, 'editor-probe' ) );
+		tal_test_check( 'row_for_a_deleted_user_shows_the_id', 1, substr_count( $page, 'user #424242' ) );
+		tal_test_check( 'row_with_a_stored_login_keeps_it', 1, substr_count( $page, 'ghost-user' ) );
+		$no_user_rows = 0;
+		foreach ( $logged as $row ) {
+			if ( 0 === (int) $row['user_id'] ) {
+				$no_user_rows++;
+			}
+		}
+		tal_test_check( 'row_with_no_user_shows_system', $no_user_rows, substr_count( $page, 'system (no user)' ) );
 
 		echo wp_json_encode(
 			array(

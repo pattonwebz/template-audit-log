@@ -11,7 +11,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-const TAL_DB_VERSION = '1';
+const TAL_DB_VERSION = '2';
 const TAL_POST_TYPES = [ 'wp_template', 'wp_template_part' ];
 
 /**
@@ -36,6 +36,18 @@ function tal_table_exists() {
 }
 
 /**
+ * Whether a column exists on the log table.
+ *
+ * @param string $table  Table name.
+ * @param string $column Column name.
+ * @return bool
+ */
+function tal_column_exists( $table, $column ) {
+	global $wpdb;
+	return $wpdb->get_var( $wpdb->prepare( "SHOW COLUMNS FROM {$table} LIKE %s", $wpdb->esc_like( $column ) ) ) === $column; // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- identifier, and prepared for the value.
+}
+
+/**
  * Create or upgrade the log table.
  */
 function tal_maybe_install() {
@@ -49,8 +61,9 @@ function tal_maybe_install() {
 		return;
 	}
 
-	// The option alone is not proof: the table can be dropped, or restored without it.
-	if ( get_option( 'tal_db_version' ) === TAL_DB_VERSION && tal_table_exists() ) {
+	// The option alone is not proof: the table can be dropped, or restored without the column a
+	// later version added. A failed ALTER must stay retryable, so the column is checked too.
+	if ( get_option( 'tal_db_version' ) === TAL_DB_VERSION && tal_table_exists() && tal_column_exists( $table, 'user_login' ) ) {
 		$installed[ $table ] = true;
 		return;
 	}
@@ -67,6 +80,7 @@ function tal_maybe_install() {
 			slug varchar(200) NOT NULL,
 			theme varchar(100) NOT NULL DEFAULT '',
 			user_id bigint(20) unsigned NOT NULL DEFAULT 0,
+			user_login varchar(60) NOT NULL DEFAULT '',
 			content_hash char(32) NOT NULL DEFAULT '',
 			differs_from_file tinyint(1) DEFAULT NULL,
 			PRIMARY KEY  (id),
@@ -75,8 +89,8 @@ function tal_maybe_install() {
 		) {$charset};"
 	);
 
-	// Record the version only if the table is really there; a failure is retried on the next call.
-	if ( tal_table_exists() ) {
+	// Advance the version only if the schema is really there, so a failed create or ALTER retries.
+	if ( tal_table_exists() && tal_column_exists( $table, 'user_login' ) ) {
 		$installed[ $table ] = true;
 		update_option( 'tal_db_version', TAL_DB_VERSION, false );
 	}
@@ -120,6 +134,11 @@ function tal_log( $event, $post ) {
 	$theme   = tal_get_theme( $post->ID );
 	$differs = null;
 
+	// Keep the login as well as the ID: the ID is useless if the user is later deleted.
+	$user_id    = get_current_user_id();
+	$user       = $user_id ? get_userdata( $user_id ) : false;
+	$user_login = $user ? $user->user_login : '';
+
 	if ( 'reverted' !== $event && $theme && function_exists( 'get_block_file_template' ) ) {
 		$file = get_block_file_template( $theme . '//' . $post->post_name, $post->post_type );
 		if ( $file ) {
@@ -136,7 +155,8 @@ function tal_log( $event, $post ) {
 			'post_type'         => $post->post_type,
 			'slug'              => $post->post_name,
 			'theme'             => $theme,
-			'user_id'           => get_current_user_id(),
+			'user_id'           => $user_id,
+			'user_login'        => $user_login,
 			'content_hash'      => $content_hash,
 			'differs_from_file' => $differs,
 		]
@@ -253,14 +273,20 @@ function tal_render_page() {
 				<tr><td colspan="7">Nothing logged yet.</td></tr>
 			<?php endif; ?>
 			<?php foreach ( $rows as $row ) : ?>
-				<?php $user = $row->user_id ? get_userdata( (int) $row->user_id ) : false; ?>
+				<?php
+				$login = isset( $row->user_login ) ? $row->user_login : '';
+				if ( '' === $login && $row->user_id ) {
+					$user  = get_userdata( (int) $row->user_id );
+					$login = $user ? $user->user_login : 'user #' . (int) $row->user_id;
+				}
+				?>
 				<tr>
 					<td><?php echo esc_html( $row->logged_at ); ?></td>
 					<td><?php echo esc_html( $row->event ); ?></td>
 					<td><?php echo esc_html( 'wp_template' === $row->post_type ? 'Template' : 'Template part' ); ?></td>
 					<td><code><?php echo esc_html( $row->slug ); ?></code></td>
 					<td><?php echo esc_html( $row->theme ); ?></td>
-					<td><?php echo esc_html( $user ? $user->user_login : '—' ); ?></td>
+					<td><?php echo esc_html( '' !== $login ? $login : 'system (no user)' ); ?></td>
 					<td><?php echo esc_html( null === $row->differs_from_file ? '—' : ( $row->differs_from_file ? 'Yes' : 'No' ) ); ?></td>
 				</tr>
 			<?php endforeach; ?>
