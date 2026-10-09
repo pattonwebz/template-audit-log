@@ -148,6 +148,26 @@ add_action(
 		$after_delete = $rows();
 		tal_test_check( 'delete_of_database_template_is_not_a_revert', 'deleted', $after_delete ? $after_delete[ count( $after_delete ) - 1 ]['event'] : null );
 
+		// 5c. Trashing keeps the customization; purging the trash is a deletion.
+		tal_test_request(
+			'POST',
+			'/wp/v2/templates',
+			array(
+				'slug'    => 'tal-probe-trashed',
+				'theme'   => $theme,
+				'title'   => 'Probe trashed',
+				'content' => '<!-- wp:paragraph --><p>trashed</p><!-- /wp:paragraph -->',
+			)
+		);
+		$trashed_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_type = 'wp_template'", 'tal-probe-trashed' ) );
+		tal_test_check( 'trashed_probe_post_created', true, $trashed_id > 0 );
+		$before_purge = $count();
+		wp_trash_post( $trashed_id );
+		wp_delete_post( $trashed_id, true );
+		$after_purge = $rows();
+		$last_purged = $after_purge[ count( $after_purge ) - 1 ];
+		tal_test_check( 'purged_trash_is_logged_as_a_delete', array( $before_purge + 1, 'deleted' ), array( $count(), $last_purged['event'] ) );
+
 		// 5a. A real save that repeats an earlier one is still an event.
 		$cycle_slug  = 'tal-probe-cycle';
 		$cycle_route = '/wp/v2/templates/' . $theme . '//' . $cycle_slug;
@@ -205,7 +225,7 @@ add_action(
 
 		// 7. Changes made with nobody logged in record no user, not a wrong one.
 		wp_set_current_user( 0 );
-		$orphan     = wp_insert_post(
+		$orphan = wp_insert_post(
 			array(
 				'post_type'    => 'wp_template',
 				'post_status'  => 'publish',
