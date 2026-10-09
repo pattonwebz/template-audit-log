@@ -44,6 +44,12 @@ def main(path):
               % (len(checks), len(set(names)), MINIMUM_CHECKS))
         return 1
 
+    # A stale KNOWN_DEFECTS entry hides a check that stopped being reported.
+    missing = sorted(set(KNOWN_DEFECTS) - set(names))
+    if missing:
+        print("probe did not report these known-defect checks: %s" % ", ".join(missing))
+        return 1
+
     passed, xfailed, failed, xpassed = [], [], [], []
     for check in checks:
         known = check["name"] in KNOWN_DEFECTS

@@ -19,7 +19,8 @@ cp "$ROOT/tests/playground/probe.php" "$STAGE/"
 
 # npx spawns the server as a child of its own process group, so kill the group and only that group:
 # other agents share this box and also run Playground, so never pkill the binary by name.
-setsid npx --yes @wp-playground/cli@latest server \
+# Pinned: this is the release the harness was verified against. Bump deliberately.
+setsid npx --yes @wp-playground/cli@3.1.57 server \
 	--mount="$STAGE:/wordpress/wp-content/mu-plugins" \
 	--port="$PORT" --verbosity=normal > "$STAGE/server.log" 2>&1 &
 SERVER_PID=$!
