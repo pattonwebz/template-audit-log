@@ -47,7 +47,7 @@ function tal_test_request( $method, $route, $params, $user = 1 ) {
 add_action(
 	'init',
 	function () {
-		if ( empty( $_GET['tal_probe'] ) ) {
+		if ( empty( $_GET['tal_probe'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- test endpoint.
 			return;
 		}
 
@@ -62,13 +62,13 @@ add_action(
 		$table = tal_table();
 
 		tal_maybe_install();
-		$wpdb->query( 'DELETE FROM ' . $table );
+		$wpdb->query( 'DELETE FROM ' . $table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness, table name is generated.
 
-		$rows = function () use ( $wpdb ) {
-			return $wpdb->get_results( 'SELECT * FROM ' . tal_table() . ' ORDER BY id ASC', ARRAY_A );
+		$rows  = function () use ( $wpdb ) {
+			return $wpdb->get_results( 'SELECT * FROM ' . tal_table() . ' ORDER BY id ASC', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
 		};
 		$count = function () use ( $wpdb ) {
-			return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . tal_table() );
+			return (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . tal_table() ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
 		};
 
 		$theme = get_stylesheet();
@@ -87,7 +87,16 @@ add_action(
 		$file_route = '/wp/v2/templates/' . $theme . '//' . $slug;
 
 		// 1. First customization: the template moves from the file into the database.
-		$status  = tal_test_request( 'POST', '/wp/v2/templates', array( 'slug' => $slug, 'theme' => $theme, 'title' => 'Probe', 'content' => $file->content ) );
+		$status  = tal_test_request(
+			'POST',
+			'/wp/v2/templates',
+			array(
+				'slug'    => $slug,
+				'theme'   => $theme,
+				'title'   => 'Probe',
+				'content' => $file->content,
+			)
+		);
 		$created = $rows();
 		tal_test_check( 'create_status_is_201', 201, $status );
 		tal_test_check( 'create_writes_one_row', 1, count( $created ) );
@@ -108,7 +117,7 @@ add_action(
 		tal_test_check( 'update_records_differs_from_file', '1', $last_edit['differs_from_file'] );
 
 		// 3. A save that changes nothing is not an audit event.
-		$saved = $wpdb->get_var( $wpdb->prepare( 'SELECT post_content FROM ' . $wpdb->posts . ' WHERE ID = %d', $template_id ) );
+		$saved  = $wpdb->get_var( $wpdb->prepare( 'SELECT post_content FROM ' . $wpdb->posts . ' WHERE ID = %d', $template_id ) );
 		$status = tal_test_request( 'PUT', $file_route, array( 'content' => $saved ) );
 		tal_test_check( 'no_op_save_status_is_200', 200, $status );
 		tal_test_check( 'no_op_save_not_logged', 2, $count() );
@@ -123,12 +132,59 @@ add_action(
 
 		// 5. Deleting a template that only ever existed in the database reverts nothing.
 		wp_set_current_user( 1 );
-		$status    = tal_test_request( 'POST', '/wp/v2/templates', array( 'slug' => 'tal-probe-custom', 'theme' => $theme, 'title' => 'Probe custom', 'content' => '<!-- wp:paragraph --><p>custom</p><!-- /wp:paragraph -->' ) );
+		$status = tal_test_request(
+			'POST',
+			'/wp/v2/templates',
+			array(
+				'slug'    => 'tal-probe-custom',
+				'theme'   => $theme,
+				'title'   => 'Probe custom',
+				'content' => '<!-- wp:paragraph --><p>custom</p><!-- /wp:paragraph -->',
+			)
+		);
 		tal_test_check( 'custom_create_status_is_201', 201, $status );
 		$custom_id = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_name = %s AND post_type = 'wp_template'", 'tal-probe-custom' ) );
 		wp_delete_post( $custom_id, true );
 		$after_delete = $rows();
 		tal_test_check( 'delete_of_database_template_is_not_a_revert', 'deleted', $after_delete ? $after_delete[ count( $after_delete ) - 1 ]['event'] : null );
+
+		// 5a. A real save that repeats an earlier one is still an event.
+		$cycle_slug  = 'tal-probe-cycle';
+		$cycle_route = '/wp/v2/templates/' . $theme . '//' . $cycle_slug;
+		tal_test_request(
+			'POST',
+			'/wp/v2/templates',
+			array(
+				'slug'    => $cycle_slug,
+				'theme'   => $theme,
+				'title'   => 'Probe cycle',
+				'content' => '<!-- wp:paragraph --><p>start</p><!-- /wp:paragraph -->',
+			)
+		);
+		$before_cycle = $count();
+		tal_test_request( 'PUT', $cycle_route, array( 'content' => '<!-- wp:paragraph --><p>A</p><!-- /wp:paragraph -->' ) );
+		tal_test_request( 'PUT', $cycle_route, array( 'content' => '<!-- wp:paragraph --><p>B</p><!-- /wp:paragraph -->' ) );
+		tal_test_request( 'PUT', $cycle_route, array( 'content' => '<!-- wp:paragraph --><p>A</p><!-- /wp:paragraph -->' ) );
+		tal_test_check( 'a_repeated_change_is_still_logged', $before_cycle + 3, $count() );
+
+		// 5b. A differently prefixed table (another site on a network) gets its own table.
+		$original_prefix = $wpdb->prefix;
+		$wpdb->prefix    = $original_prefix . '2_';
+		$second_table    = tal_table();
+		wp_insert_post(
+			array(
+				'post_type'    => 'wp_template',
+				'post_status'  => 'publish',
+				'post_name'    => 'tal-probe-site2',
+				'post_title'   => 'Probe site 2',
+				'post_content' => 'z',
+			)
+		);
+		$wpdb->suppress_errors( true );
+		$second_rows = (int) $wpdb->get_var( 'SELECT COUNT(*) FROM ' . $second_table ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
+		$wpdb->suppress_errors( false );
+		$wpdb->prefix = $original_prefix;
+		tal_test_check( 'second_site_prefix_gets_its_own_table', 1, $second_rows );
 
 		// 6. Auto-draft placeholders are not events, on save or on delete.
 		$before = $count();
@@ -149,7 +205,7 @@ add_action(
 
 		// 7. Changes made with nobody logged in record no user, not a wrong one.
 		wp_set_current_user( 0 );
-		$orphan = wp_insert_post(
+		$orphan     = wp_insert_post(
 			array(
 				'post_type'    => 'wp_template',
 				'post_status'  => 'publish',
@@ -159,25 +215,19 @@ add_action(
 			)
 		);
 		tal_test_check( 'no_user_probe_post_created', true, ! is_wp_error( $orphan ) && (int) $orphan > 0 );
-		$orphan_row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . $table . ' WHERE post_id = %d', (int) $orphan ), ARRAY_A );
+		$orphan_row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . $table . ' WHERE post_id = %d', (int) $orphan ), ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- test harness.
 		tal_test_check( 'no_user_recorded_as_zero', '0', $orphan_row ? $orphan_row['user_id'] : null );
 		tal_test_check( 'no_user_has_empty_login', '', $orphan_row ? ( $orphan_row['user_login'] ?? null ) : null );
 
-		// 8. Every recorded change appears once.
-		$seen = array();
+		// 8. No change is recorded twice in a row (a genuine repeat later in a request is an event).
+		$previous   = '';
+		$duplicates = array();
 		foreach ( $rows() as $row ) {
 			$key = $row['post_id'] . '|' . $row['event'] . '|' . $row['content_hash'];
-			if ( isset( $seen[ $key ] ) ) {
-				$seen[ $key ]++;
-			} else {
-				$seen[ $key ] = 1;
+			if ( $key === $previous ) {
+				$duplicates[] = $key;
 			}
-		}
-		$duplicates = array();
-		foreach ( $seen as $key => $n ) {
-			if ( $n > 1 ) {
-				$duplicates[] = $key . ' x' . $n;
-			}
+			$previous = $key;
 		}
 		tal_test_check( 'no_duplicate_rows', array(), $duplicates );
 

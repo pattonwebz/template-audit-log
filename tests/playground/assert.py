@@ -14,18 +14,13 @@ import sys
 # Checks that describe a defect this harness cannot assert yet. Each entry names the branch that
 # removes it; the PR that fixes the defect deletes the entry here in the same commit.
 KNOWN_DEFECTS = {
-    "create_writes_one_row": "one save writes two rows (fix/audit-log-integrity)",
-    "update_writes_one_row": "one save writes two rows (fix/audit-log-integrity)",
-    "revert_writes_one_row": "one save writes two rows (fix/audit-log-integrity)",
-    "no_op_save_not_logged": "unchanged saves are logged (fix/audit-log-integrity)",
-    "no_duplicate_rows": "one save writes two rows (fix/audit-log-integrity)",
     "auto_draft_not_logged": "deletes are logged as reverts (fix/revert-vs-delete-events)",
     "delete_of_database_template_is_not_a_revert": "deletes are logged as reverts (fix/revert-vs-delete-events)",
     "acting_user_recorded": "the acting login is not stored (feat/record-acting-user)",
     "no_user_has_empty_login": "the acting login is not stored (feat/record-acting-user)",
 }
 
-MINIMUM_CHECKS = 26
+MINIMUM_CHECKS = 28
 
 
 def main(path):
