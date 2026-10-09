@@ -25,7 +25,7 @@ KNOWN_DEFECTS = {
     "no_user_has_empty_login": "the acting login is not stored (feat/record-acting-user)",
 }
 
-MINIMUM_CHECKS = 24
+MINIMUM_CHECKS = 26
 
 
 def main(path):

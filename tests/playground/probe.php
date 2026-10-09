@@ -141,8 +141,10 @@ add_action(
 				'post_content' => 'x',
 			)
 		);
-		wp_set_object_terms( $draft, $theme, 'wp_theme' );
-		wp_delete_post( $draft, true );
+		// Guard the check itself: an insert that failed would leave the count unchanged too.
+		tal_test_check( 'auto_draft_probe_post_created', true, ! is_wp_error( $draft ) && (int) $draft > 0 );
+		wp_set_object_terms( (int) $draft, $theme, 'wp_theme' );
+		wp_delete_post( (int) $draft, true );
 		tal_test_check( 'auto_draft_not_logged', $before, $count() );
 
 		// 7. Changes made with nobody logged in record no user, not a wrong one.
@@ -156,7 +158,8 @@ add_action(
 				'post_content' => 'y',
 			)
 		);
-		$orphan_row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . $table . ' WHERE post_id = %d', $orphan ), ARRAY_A );
+		tal_test_check( 'no_user_probe_post_created', true, ! is_wp_error( $orphan ) && (int) $orphan > 0 );
+		$orphan_row = $wpdb->get_row( $wpdb->prepare( 'SELECT * FROM ' . $table . ' WHERE post_id = %d', (int) $orphan ), ARRAY_A );
 		tal_test_check( 'no_user_recorded_as_zero', '0', $orphan_row ? $orphan_row['user_id'] : null );
 		tal_test_check( 'no_user_has_empty_login', '', $orphan_row ? ( $orphan_row['user_login'] ?? null ) : null );
 
